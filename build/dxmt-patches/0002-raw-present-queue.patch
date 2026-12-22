@@ -1,0 +1,62 @@
+diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_unix.c
+index 8592f89..c342df4 100644
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -4002,6 +4002,24 @@ static int madeira_fg_present(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawa
+   return r;
+ }
+ 
++/* Uncapped mode (vsync_mode 2): how many frames may be presented but not yet on
++ * glass before the next one is skipped. Two of those and the one on glass fit
++ * the 3-drawable pool, so nextDrawable has no reason to block. It replaces a
++ * fixed 18 ms between frames, which dropped every second frame of a game that
++ * holds itself to 60 (16.7 ms). env.MADEIRA_RAW_QUEUE = 1 or 2 (default 2);
++ * 0 = the 18 ms rule. */
++static _Atomic int g_raw_inflight;
++static int madeira_raw_queue(void) {
++  static int limit = -1; /* encode-thread only */
++  if (limit < 0) {
++    const char *e = getenv("MADEIRA_RAW_QUEUE");
++    int v = e && *e ? atoi(e) : 2;
++    limit = v < 0 ? 0 : v > 2 ? 2 : v;
++    dprintf(STDERR_FILENO, "[iOS DXMT] raw queue=%d (MADEIRA_RAW_QUEUE; 0 = 18 ms rule)\n", limit);
++  }
++  return limit;
++}
++
+ static NTSTATUS
+ _MTLCommandBuffer_presentDrawable(void *obj) {
+   struct unixcall_generic_obj_obj_noret *params = obj;
+@@ -4056,8 +4074,17 @@ _MTLCommandBuffer_presentDrawable(void *obj) {
+                                      afterMinimumDuration:(1.0 / 40.0)];
+   } else if (mode == 2) {
+     /* Frame-skip gating lives in _MetalLayer_nextDrawable (nil return);
+-     * only real, ≥18ms-spaced frames reach here. */
++     * only frames that passed it reach here. */
+     madeira_log_present_cadence("presentRaw", 0.0);
++    if (madeira_raw_queue()) {
++      atomic_fetch_add(&g_raw_inflight, 1);
++      [(id<MTLDrawable>)params->arg addPresentedHandler:^(id<MTLDrawable> shown) {
++        (void)shown;
++        /* Never below 0: the gate may have reset the count meanwhile. */
++        int n = atomic_load(&g_raw_inflight);
++        while (n > 0 && !atomic_compare_exchange_weak(&g_raw_inflight, &n, n - 1)) {}
++      }];
++    }
+     [(id<MTLCommandBuffer>)params->handle presentDrawable:(id<MTLDrawable>)params->arg];
+   } else {
+     madeira_log_present_cadence("presentDrawable", 0.0);
+@@ -4397,7 +4424,12 @@ _MetalLayer_nextDrawable(void *obj) {
+     double since;
+     clock_gettime(CLOCK_MONOTONIC, &now);
+     since = (now.tv_sec - last_acquire.tv_sec) + (now.tv_nsec - last_acquire.tv_nsec) / 1e9;
+-    if (since < 0.018) {
++    int raw_queue = madeira_raw_queue();
++    /* Nothing let through for 100 ms: the layer is not reporting its frames
++     * (hidden, or in the background). Start over instead of skipping for good. */
++    if (raw_queue && since > 0.1)
++      atomic_store(&g_raw_inflight, 0);
++    if (raw_queue ? atomic_load(&g_raw_inflight) >= raw_queue : since < 0.018) {
+       params->ret = 0;
+       if (madeira_frame_hooks_on())
+         ios_frame_encode_present(1);   /* ml1050: a frame that reaches no glass */

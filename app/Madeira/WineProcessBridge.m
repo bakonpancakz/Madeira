@@ -1878,6 +1878,17 @@ static void *wine_process_thread(void *arg) {
                     LOG("game config env: %{public}s=%{public}s", k.UTF8String, v.UTF8String);
                     fprintf(stderr, "[madeira-env] game %s=%s\n", k.UTF8String, v.UTF8String);
                 }
+                {   /* MADEIRA_AUDIO_MEASUREMENT=1: ask iOS for the least processing of the
+                     * output it offers (usually quieter on the built-in speakers). Here and
+                     * not where the session is activated: the config lines are read after it. */
+                    const char *m = getenv("MADEIRA_AUDIO_MEASUREMENT");
+                    if (m && *m == '1') {
+                        NSError *merr = nil;
+                        BOOL ok = [[AVAudioSession sharedInstance] setMode:AVAudioSessionModeMeasurement error:&merr];
+                        fprintf(stderr, "[ios_audio] measurement mode %s\n",
+                                ok ? "on" : merr.localizedDescription.UTF8String);
+                    }
+                }
                 {   /* madeira-bcd: the server's per-launch switches (fd_ios.c, request_ios.c) */
                     const char *ef = getenv("MADEIRA_SRV_ECO_FOLLOW");   /* 1: the server thread runs at utility QoS while ECO is on */
                     const char *dr = getenv("MADEIRA_SRV_DIRECT");       /* 1 or 2: listed requests run on the calling thread */
